@@ -37,21 +37,26 @@
 	speed due to no stamina loss.
 
 	Edgebug
-	When the player hits the very edge of a block and slides off it within the same tick,
-	before the ground check runs. The flat contact zeroes their vertical velocity, but
-	they start and end the tick airborne, keeping horizontal speed and taking no fall
-	damage.
+	When the player falls onto the very edge of a block and slides off it within the same
+	tick, before the ground check runs. The floor contact clips their vertical velocity
+	(all of it on a flat floor, most of it on a slope), but they start and end the tick
+	airborne, keeping horizontal speed and taking no fall damage.
 
 	Pixelsurf
 	When the player stays suspended on the seam between two flush wall brushes. The engine
-	keeps clipping them against the invisible top plane of the lower brush each tick,
-	letting them hang on the wall and slide along it with no floor beneath. Requires being
-	within 0.03125 units above the seam while pressed against the wall.
+	keeps clipping them against the top plane of the lower brush each tick, letting them
+	hang on the wall and slide along it with no floor beneath. Requires being within
+	0.03125 units above the seam while pressed against the wall.
 
 	Texturebug
-	When the player falls past the open underside of an overhanging brush while hugging
-	its wall. The engine briefly clips them against the brush's top plane instead of the
-	side they actually crossed, zeroing vertical velocity mid-air for that tick.
+	When the player falls past the bottom edge of a box brush while hugging its side.
+	The engine clips them against the brush's top plane instead of the side they
+	actually crossed, zeroing vertical velocity mid-air for that tick.
+
+	Headbounce
+	When the player rises into the seam between two flush wall brushes while pressed
+	against the wall. The engine clips them against the bottom plane of the upper brush,
+	stopping their rise for that tick as if under a ceiling. A plain head hit doesn't count.
 
 	Distbug
 	Landing behavior varies depending on whether the player lands close to the edge of a 
@@ -78,6 +83,7 @@
 
 /**
  * Called when a player's movetype changes.
+ * When a player leaves a ladder, the entity can still have its old movetype here.
  *
  * @param client		Client index.
  * @param oldMovetype	Player's old movetype.
@@ -127,13 +133,7 @@ forward void Movement_OnPlayerJump(int client, bool jumpbug);
 
 /**
  * Called when a player edgebugs. Not called for bots.
- * Fires at most once per tick.
- * A pixelsurf or texturebug matches the same signature,
- * so a tick detected as either raises its own forward instead and this one stays silent.
- * Only flat contact counts, meaning a plane normal z of at least 0.999,
- * so a plain slope landing does not qualify.
- * With bsppeek, displacement contacts use the collision mesh's true tri normal,
- * since hull traces report coarse normals at disp seams.
+ * Pixelsurfs and texturebugs call their own forward instead.
  * Setting velocity when this is called may not be effective.
  *
  * @param client		Client index.
@@ -143,11 +143,7 @@ forward void Movement_OnPlayerJump(int client, bool jumpbug);
 forward void Movement_OnPlayerEdgebug(int client, float origin[3], float velocity[3]);
 
 /**
- * Called when a player pixelsurfs. Not called for bots.
- * Fires at most once per tick, and once per tick the player stays suspended on the surf.
- * Takes priority over Movement_OnPlayerEdgebug, which is suppressed for that tick.
- * With the bsppeek extension the seam is verified against the map's brush tables.
- * Falls back to ray probing when the extension is absent or the tables cannot resolve the seam.
+ * Called when a player pixelsurfs, every tick they stay on the seam. Not called for bots.
  * Setting velocity when this is called may not be effective.
  *
  * @param client		Client index.
@@ -158,8 +154,6 @@ forward void Movement_OnPlayerPixelsurf(int client, float origin[3], float veloc
 
 /**
  * Called when a player texturebugs. Not called for bots.
- * Fires at most once per tick and suppresses Movement_OnPlayerEdgebug for that tick.
- * Requires the bsppeek extension. Without it such ticks are reported as edgebugs.
  * Setting velocity when this is called may not be effective.
  *
  * @param client		Client index.
@@ -167,6 +161,16 @@ forward void Movement_OnPlayerPixelsurf(int client, float origin[3], float veloc
  * @param velocity		Player velocity before texturebug.
  */
 forward void Movement_OnPlayerTexturebug(int client, float origin[3], float velocity[3]);
+
+/**
+ * Called when a player headbounces. Not called for bots.
+ * Setting velocity when this is called may not be effective.
+ *
+ * @param client		Client index.
+ * @param origin		Player origin before headbounce.
+ * @param velocity		Player velocity before headbounce.
+ */
+forward void Movement_OnPlayerHeadbounce(int client, float origin[3], float velocity[3]);
 
 /**
  * Called before PlayerMove movement function is called.
@@ -270,6 +274,7 @@ forward Action Movement_OnJumpPre(int client, float origin[3], float velocity[3]
 /**
  * Called after the player jumps and after jumping stamina is applied and takeoff variables are already set here.
  * Modifying origin or velocity parameters will change player's origin and velocity accordingly.
+ * The takeoff origin and velocity follow such a change, also over ones set here with the Movement_SetTakeoff natives.
  *
  * @param client       Client index.
  * @param origin       Player origin.
@@ -396,9 +401,6 @@ native void Movement_GetTakeoffOrigin(int client, float result[3]);
 /**
  * Gets a player's velocity at the time of their last takeoff.
  *
- * If sv_enablebunnyhopping is 0, CS:GO may adjust the player's 
- * velocity after the takeoff velocity has already been measured.
- *
  * @param client		Client index.
  * @param result		Resultant vector.
  */
@@ -406,9 +408,6 @@ native void Movement_GetTakeoffVelocity(int client, float result[3]);
 
 /**
  * Gets a player's horizontal speed at the time of their last takeoff.
- *
- * If sv_enablebunnyhopping is 0, CS:GO may adjust the player's 
- * velocity after the takeoff velocity has already been measured.
  *
  * @param client		Client index.
  * @return				Player's last takeoff speed.
@@ -560,7 +559,7 @@ native void Movement_GetProcessingVelocity(int client, float result[3]);
  * @param client     Client index.
  * @param origin	 Desired origin.
  */
-native void Movement_SetTakeoffOrigin(int client, float origin[3]);
+native void Movement_SetTakeoffOrigin(int client, const float origin[3]);
 
 /**
  * Set the player's takeoff velocity.
@@ -568,7 +567,7 @@ native void Movement_SetTakeoffOrigin(int client, float origin[3]);
  * @param client     Client index.
  * @param velocity	 Desired velocity.
  */
-native void Movement_SetTakeoffVelocity(int client, float velocity[3]);
+native void Movement_SetTakeoffVelocity(int client, const float velocity[3]);
 
 /**
  * Set the player's landing origin.
@@ -576,7 +575,7 @@ native void Movement_SetTakeoffVelocity(int client, float velocity[3]);
  * @param client     Client index.
  * @param origin	 Desired origin.
  */
-native void Movement_SetLandingOrigin(int client, float origin[3]);
+native void Movement_SetLandingOrigin(int client, const float origin[3]);
 
 /**
  * Set the player's landing velocity.
@@ -584,7 +583,7 @@ native void Movement_SetLandingOrigin(int client, float origin[3]);
  * @param client     Client index.
  * @param velocity	 Desired velocity.
  */
-native void Movement_SetLandingVelocity(int client, float velocity[3]);
+native void Movement_SetLandingVelocity(int client, const float velocity[3]);
 
 #define MOVEMENT_STATE_SIZE 64
 
@@ -611,14 +610,14 @@ native void Movement_GetState(int client, any[] state, int size = MOVEMENT_STATE
 native bool Movement_SetState(int client, const any[] state, int size = MOVEMENT_STATE_SIZE);
 
 /**
- * Largest number of collisions MovementAPI stores per tick.
+ * Largest number of collisions the natives below report, from the last TryPlayerMove call.
  * An index below the reported count is always safe to pass to the accessors below.
  */
 #define MOVEMENT_MAX_COLLISIONS 4
 
 /**
  * Get the player's number of collisions during movement processing.
- * This function should ideally be called after inside Movement_OnTryPlayerMovePost.
+ * This function should ideally be called inside Movement_OnTryPlayerMovePost.
  * Collisions are from the last TryPlayerMove call, in bump order.
  * Always 0 for bots, their TryPlayerMove calls are not tracked.
  *
@@ -629,7 +628,7 @@ native int Movement_GetCollisionCount(int client);
 
 /**
  * Get the start origin of a player's collision during movement processing.
- * This function should ideally be called after inside Movement_OnTryPlayerMovePost.
+ * This function should ideally be called inside Movement_OnTryPlayerMovePost.
  *
  * @param client     Client index.
  * @param num		 Collision number, must be less than Movement_GetCollisionCount's value.
@@ -640,7 +639,7 @@ native void Movement_GetCollisionStartOrigin(int client, int num, float result[3
 
 /**
  * Get the end origin of a player's collision during movement processing.
- * This function should ideally be called after inside Movement_OnTryPlayerMovePost.
+ * This function should ideally be called inside Movement_OnTryPlayerMovePost.
  *
  * @param client     Client index.
  * @param num		 Collision number, must be less than Movement_GetCollisionCount's value.
@@ -651,7 +650,7 @@ native void Movement_GetCollisionEndOrigin(int client, int num, float result[3])
 
 /**
  * Get the normal of a player's collision during movement processing.
- * This function should ideally be called after inside Movement_OnTryPlayerMovePost.
+ * This function should ideally be called inside Movement_OnTryPlayerMovePost.
  *
  * @param client     Client index.
  * @param num		 Collision number, must be less than Movement_GetCollisionCount's value.
@@ -688,12 +687,12 @@ methodmap MovementAPIPlayer < MovementPlayer {
 		Movement_GetTakeoffVelocity(this.ID, buffer);
 	}
 
-	public void SetTakeoffOrigin(float buffer[3])
+	public void SetTakeoffOrigin(const float buffer[3])
 	{
 		Movement_SetTakeoffOrigin(this.ID, buffer);
 	}
 	
-	public void SetTakeoffVelocity(float buffer[3])
+	public void SetTakeoffVelocity(const float buffer[3])
 	{
 		Movement_SetTakeoffVelocity(this.ID, buffer);
 	}
@@ -720,6 +719,10 @@ methodmap MovementAPIPlayer < MovementPlayer {
 		return Movement_GetTakeoffLadderNormal(this.ID, buffer);
 	}
 	
+	public void GetNobugLandingOrigin(float buffer[3]) {
+		Movement_GetNobugLandingOrigin(this.ID, buffer);
+	}
+	
 	public void GetLandingOrigin(float buffer[3]) {
 		Movement_GetLandingOrigin(this.ID, buffer);
 	}
@@ -728,12 +731,12 @@ methodmap MovementAPIPlayer < MovementPlayer {
 		Movement_GetLandingVelocity(this.ID, buffer);
 	}
 	
-	public void SetLandingOrigin(float buffer[3])
+	public void SetLandingOrigin(const float buffer[3])
 	{
 		Movement_SetLandingOrigin(this.ID, buffer);
 	}
 	
-	public void SetLandingVelocity(float buffer[3])
+	public void SetLandingVelocity(const float buffer[3])
 	{
 		Movement_SetLandingVelocity(this.ID, buffer);
 	}
@@ -753,6 +756,18 @@ methodmap MovementAPIPlayer < MovementPlayer {
 	property int LandingCmdNum {
 		public get() {
 			return Movement_GetLandingCmdNum(this.ID);
+		}
+	}
+	
+	property bool Duckbugged {
+		public get() {
+			return Movement_GetDuckbugged(this.ID);
+		}
+	}
+	
+	property bool Jumpbugged {
+		public get() {
+			return Movement_GetJumpbugged(this.ID);
 		}
 	}
 	
