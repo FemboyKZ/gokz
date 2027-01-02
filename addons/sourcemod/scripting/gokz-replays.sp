@@ -5,6 +5,7 @@
 #include <sdktools>
 #include <dhooks>
 
+#include <autoexecconfig>
 #include <movementapi>
 
 #include <gokz/core>
@@ -42,7 +43,10 @@ Address gA_BotDuckAddr;
 int gI_BotDuckPatchRestore[40]; // Size of patched section in gamedata
 int gI_BotDuckPatchLength;
 
+ConVar gCV_gokz_replays_download_url;
+
 DynamicDetour gH_DHooks_TeamFull;
+DynamicDetour gH_DHooks_FinishMove;
 
 #include "gokz-replays/commands.sp"
 #include "gokz-replays/playback.sp"
@@ -68,6 +72,7 @@ public void OnPluginStart()
 	LoadTranslations("gokz-common.phrases");
 	LoadTranslations("gokz-replays.phrases");
 	
+	CreateConVars();
 	HookEvents();
 	RegisterCommands();
 }
@@ -185,6 +190,12 @@ public MRESReturn DHooks_OnTeamFull_Pre(Address pThis, DHookReturn hReturn, DHoo
 	return MRES_Supercede;
 }
 
+public MRESReturn DHooks_OnFinishMove_Post(DHookParam hParams)
+{
+	OnFinishMove_Playback(hParams.Get(1));
+	return MRES_Ignored;
+}
+
 // =====[ CLIENT EVENTS ]=====
 
 public void OnClientPutInServer(int client)
@@ -210,7 +221,10 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
 	OnPlayerRunCmd_Recording(client);
 	if (IsFakeClient(client))
 	{
-		OnPlayerRunCmd_Playback(client, buttons, vel, angles);
+		if (OnPlayerRunCmd_Playback(client, buttons, vel, angles))
+		{
+			return Plugin_Handled;
+		}
 		return Plugin_Changed;
 	}
 	return Plugin_Continue;
@@ -292,7 +306,24 @@ public void GOKZ_OnOptionsLoaded(int client)
 	}
 }
 
+public void GOKZ_OnOptionChanged(int client, const char[] option, any newValue)
+{
+	OnOptionChanged_ReplayControls(client, option, newValue);
+}
+
 // =====[ PRIVATE ]=====
+
+static void CreateConVars()
+{
+	AutoExecConfig_SetFile("gokz-replays", "sourcemod/gokz");
+	AutoExecConfig_SetCreateFile(true);
+	
+	gCV_gokz_replays_download_url = AutoExecConfig_CreateConVar("gokz_replays_download_url", "",
+		"Download link to display in console when starting a replay. Put {filename} in place of the filename.");
+	
+	AutoExecConfig_ExecuteFile();
+	AutoExecConfig_CleanFile();
+}
 
 static void HookEvents()
 {
@@ -308,6 +339,17 @@ static void HookEvents()
 	if (!gH_DHooks_TeamFull.Enable(Hook_Pre, DHooks_OnTeamFull_Pre))
 	{
 		SetFailState("Failed to enable detour on CCSGameRules::TeamFull");
+	}
+
+	gH_DHooks_FinishMove = DynamicDetour.FromConf(gameData, "CPlayerMove::FinishMove");
+	if (gH_DHooks_FinishMove == INVALID_HANDLE)
+	{
+		SetFailState("Failed to find CPlayerMove::FinishMove function signature");
+	}
+
+	if (!gH_DHooks_FinishMove.Enable(Hook_Post, DHooks_OnFinishMove_Post))
+	{
+		SetFailState("Failed to enable detour on CPlayerMove::FinishMove");
 	}
 
 	// Remove bot auto duck behavior.

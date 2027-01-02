@@ -1,4 +1,5 @@
 static GlobalForward H_OnReplaySaved;
+static GlobalForward H_OnBotTeleported;
 
 // =====[ NATIVES ]=====
 
@@ -168,6 +169,7 @@ public int Native_RP_SaveJumpStatReplay(Handle plugin, int numParams)
 void CreateGlobalForwards()
 {
 	H_OnReplaySaved = new GlobalForward("GOKZ_RP_OnReplaySaved", ET_Event, Param_Cell, Param_Cell, Param_String, Param_Cell, Param_Cell, Param_Float, Param_String, Param_Cell);
+	H_OnBotTeleported = new GlobalForward("GOKZ_RP_OnBotTeleported", ET_Ignore, Param_Cell);
 }
 
 void Call_OnReplaySaved(int client, int replayType, const char[] map, int course, int timeType, float time, const char[] filePath)
@@ -185,4 +187,11 @@ void Call_OnReplaySaved(int client, int replayType, const char[] map, int course
 	// The return value only matters to forks that delete temporary replays
 	Action result;
 	Call_Finish(result);
+}
+
+void Call_OnBotTeleported(int client)
+{
+	Call_StartForward(H_OnBotTeleported);
+	Call_PushCell(client);
+	Call_Finish();
 }

@@ -193,6 +193,9 @@ enum struct ReplayTickData
  */
 forward Action GOKZ_RP_OnReplaySaved(int client, int replayType, const char[] map, int course, int timeType, float time, const char[] filePath, bool tempReplay);
 
+// client is the replay bot, called after its recorded teleport has played.
+forward void GOKZ_RP_OnBotTeleported(int client);
+
 
 
 // =====[ NATIVES ]====

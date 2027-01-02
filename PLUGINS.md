@@ -24,6 +24,10 @@ A simple chat processor. Also blocks many game messages to keep chat relatively 
 
 Uses the [GlobalAPI SourceMod plugin](https://bitbucket.org/kztimerglobalteam/globalapi-smplugin) to link the server to a global database, allowing players to compete across servers by submitting their timer to a global leaderboard. Also enforces several configuration restrictions and a global ban list. **Requires gokz-replays and gokz-anticheat. Integrates with gokz-localranks menus.**
 
+### gokz-globalbroadcast
+
+Provides natives for other plugins to broadcast global records and top times, including ones set on another server. **Requires gokz-global.**
+
 ### gokz-goto
 
 Adds a command and menu that provides an easy way for players to teleport to other players.
@@ -46,6 +50,10 @@ Stores and loads player options in a database. Also stores maps and their course
 ### gokz-localranks
 
 Provides client-facing functionality of the local database, such as personal bests, time rankings, server record announcements, and menus to browse the leaderboards. **Requires gokz-localdb.**
+
+### gokz-ljroom
+
+Adds a command that teleports players to the map's longjump room. The rooms are listed in `data/gokz-ljroom/ljrooms.txt`.
 
 ### gokz-measure
 

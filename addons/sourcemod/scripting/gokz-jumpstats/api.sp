@@ -31,6 +31,10 @@ void Call_OnTakeoff(int client, int jumpType)
 
 void Call_OnLanding(Jump jump)
 {
+	if (IsFakeClient(jump.jumper))
+	{
+		return;
+	}
 	Call_StartForward(H_OnLanding);
 	Call_PushArray(jump, sizeof(jump));
 	Call_Finish();
@@ -45,6 +49,10 @@ void Call_OnJumpInvalidated(int client)
 
 void Call_OnFailstat(Jump jump)
 {
+	if (IsFakeClient(jump.jumper))
+	{
+		return;
+	}
 	Call_StartForward(H_OnFailstat);
 	Call_PushArray(jump, sizeof(jump));
 	Call_Finish();
@@ -52,6 +60,10 @@ void Call_OnFailstat(Jump jump)
 
 void Call_OnJumpstatAlways(Jump jump)
 {
+	if (IsFakeClient(jump.jumper))
+	{
+		return;
+	}
 	Call_StartForward(H_OnJumpstatAlways);
 	Call_PushArray(jump, sizeof(jump));
 	Call_Finish();
@@ -59,6 +71,10 @@ void Call_OnJumpstatAlways(Jump jump)
 
 void Call_OnFailstatAlways(Jump jump)
 {
+	if (IsFakeClient(jump.jumper))
+	{
+		return;
+	}
 	Call_StartForward(H_OnFailstatAlways);
 	Call_PushArray(jump, sizeof(jump));
 	Call_Finish();
@@ -78,10 +94,26 @@ void Call_OnJumpAborted(Jump jump)
 void CreateNatives()
 {
 	CreateNative("GOKZ_JS_InvalidateJump", Native_InvalidateJump);
+	CreateNative("GOKZ_JS_GetDistanceTier", Native_GetDistanceTier);
+	CreateNative("GOKZ_JS_BroadcastJumpstat", Native_BroadcastJumpstat);
 }
 
 public int Native_InvalidateJump(Handle plugin, int numParams)
 {
 	InvalidateJumpstat(GetNativeCell(1));
+	return 0;
+}
+
+public int Native_GetDistanceTier(Handle plugin, int numParams)
+{
+	return GetDistanceTier(GetNativeCell(1), GetNativeCell(2), GetNativeCell(3), GetNativeCell(4));
+}
+
+public int Native_BroadcastJumpstat(Handle plugin, int numParams)
+{
+	char prefix[128], name[MAX_NAME_LENGTH];
+	GetNativeString(1, prefix, sizeof(prefix));
+	GetNativeString(2, name, sizeof(name));
+	BroadcastJumpstat(prefix, name, GetNativeCell(3), GetNativeCell(4), GetNativeCell(5));
 	return 0;
 } 

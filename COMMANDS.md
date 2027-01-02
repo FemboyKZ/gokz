@@ -49,6 +49,7 @@
 ### gokz-quiet
 
 * `!hide` - Toggle the visibility of other players.
+* `!autohide` - Toggle hiding only nearby players.
 * `!stopsound` - Stop all sounds e.g. map soundscapes (music).
 
 ### gokz-jumpbeam
@@ -69,6 +70,10 @@
 ### gokz-goto
 
 * `!goto` - Teleport to another player. Usage: `!goto <player>`
+
+### gokz-ljroom
+
+ * `!lj`/`!ljarea`/`!jsarea` - Teleport to the map's longjump room.
 
 ### gokz-saveloc
 

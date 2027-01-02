@@ -15,8 +15,8 @@ static ArrayList playbackTickData[RP_MAX_BOTS];
 static bool inBreather[RP_MAX_BOTS];
 static float breatherStartTime[RP_MAX_BOTS];
 
-// Original bot caller, needed for OnClientPutInServer callback
-static int botCaller[RP_MAX_BOTS];
+// Userid of the original bot caller, needed for OnClientPutInServer callback
+static int botCallerUserId[RP_MAX_BOTS];
 // Original bot name after creation by bot_add, needed for bot removal
 static char botName[RP_MAX_BOTS][MAX_NAME_LENGTH];
 static bool botInGame[RP_MAX_BOTS];
@@ -32,7 +32,6 @@ static int botStyle[RP_MAX_BOTS];
 static float botTime[RP_MAX_BOTS];
 static int botTimeTicks[RP_MAX_BOTS];
 static char botAlias[RP_MAX_BOTS][MAX_NAME_LENGTH];
-static bool botPaused[RP_MAX_BOTS];
 static bool botPlaybackPaused[RP_MAX_BOTS];
 static int botKnife[RP_MAX_BOTS];
 static int botWeapon[RP_MAX_BOTS];
@@ -62,7 +61,8 @@ static bool botPending[RP_MAX_BOTS];
 static Handle botPendingTimer[RP_MAX_BOTS];
 #define RP_BOT_PENDING_TIMEOUT 10.0
 
-static int spectatedBot[MAXPLAYERS + 1] = {-1, ...};
+// Freecam has no target, so the last replay bot each player spectated stands in for it
+static int lastSpectatedBot[MAXPLAYERS + 1] = {-1, ...};
 
 
 
@@ -71,6 +71,21 @@ static int spectatedBot[MAXPLAYERS + 1] = {-1, ...};
 // Returns the bot slot of the replay bot, or -1 otherwise
 int LoadReplayBot(int client, const char[] path, bool isAuto = false)
 {
+	// An auto bot's client is only borrowed, so it gets no link
+	static char downloadUrl[512];
+	gCV_gokz_replays_download_url.GetString(downloadUrl, sizeof(downloadUrl));
+	if (!isAuto && downloadUrl[0] != 0)
+	{
+		int lastSlash = FindCharInString(path, '/', true);
+		if (lastSlash != -1)
+		{
+			ReplaceString(downloadUrl, sizeof(downloadUrl), "{filename}", path[lastSlash+1]);
+			PrintToConsole(client, "----------------------------------------------------------------");
+			PrintToConsole(client, "%s", downloadUrl);
+			PrintToConsole(client, "----------------------------------------------------------------");
+		}
+	}
+
 	// Safeguard Check, skipped for auto bots since they never spectate the caller
 	if (!isAuto && GOKZ_GetCoreOption(client, Option_Safeguard) > Safeguard_Disabled && GOKZ_GetTimerRunning(client) && GOKZ_GetValidTimer(client))
 	{
@@ -108,6 +123,16 @@ int LoadReplayBot(int client, const char[] path, bool isAuto = false)
 		return -1;
 	}
 
+	if (GetClientCount(false) >= MaxClients)
+	{
+		if (!isAuto)
+		{
+			GOKZ_PrintToChat(client, true, "%t", "Server Full");
+			GOKZ_PlayErrorSound(client);
+		}
+		return -1;
+	}
+
 	if (!LoadPlayback(client, bot, path, isAuto))
 	{
 		if (!isAuto)
@@ -118,7 +143,7 @@ int LoadReplayBot(int client, const char[] path, bool isAuto = false)
 	}
 	
 	ServerCommand("bot_add");
-	botCaller[bot] = client;
+	botCallerUserId[bot] = GetClientUserId(client);
 	botAuto[bot] = isAuto;
 	botAbandoned[bot] = false;
 	ReservePendingBot(bot);
@@ -154,7 +179,7 @@ public Action Timer_PendingBotTimedOut(Handle timer, int bot)
 	// bot_add never produced a client, so free the slot rather than losing it
 	botPending[bot] = false;
 	botAbandoned[bot] = false;
-	botCaller[bot] = 0;
+	botCallerUserId[bot] = 0;
 	botAuto[bot] = false;
 	if (playbackTickData[bot] != null)
 	{
@@ -168,12 +193,11 @@ public Action Timer_PendingBotTimedOut(Handle timer, int bot)
 // Passes the current state of the replay into the HUDInfo struct
 void GetPlaybackState(int client, HUDInfo info)
 {
-	int bot, i;
-	for(i = 0; i < RP_MAX_BOTS; i++)
+	int bot = GetBotFromClient(client);
+	if (bot == -1)
 	{
-		bot = botClient[i] == client ? i : bot;
+		return;
 	}
-	if (i == RP_MAX_BOTS + 1) return;
 	
 	if (playbackTickData[bot] == INVALID_HANDLE)
 	{
@@ -216,6 +240,27 @@ void GetPlaybackState(int client, HUDInfo info)
 	info.TakeoffSpeed = botTakeoffSpeed[bot];
 	info.IsTakeoff = botIsTakeoff[bot] && !Movement_GetOnGround(client);
 	info.CurrentTeleport = botCurrentTeleport[bot];
+}
+
+int GetWatchedBot(int client)
+{
+	if (GetObserverMode(client) == ObsMode_Roaming)
+	{
+		return lastSpectatedBot[client];
+	}
+	return GetBotFromClient(GetObserverTarget(client));
+}
+
+bool IsReplayBotWatched(int bot)
+{
+	for (int client = 1; client <= MaxClients; client++)
+	{
+		if (IsValidClient(client) && !IsFakeClient(client) && GetWatchedBot(client) == bot)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 int GetClientFromBot(int bot)
@@ -264,7 +309,6 @@ bool KickReplayBot(int bot)
 	}
 	botDataLoaded[bot] = false;
 	botAuto[bot] = false;
-	CancelReplayControlsForBot(bot);
 	ServerCommand("bot_kick %s", botName[bot]);
 	return true;
 }
@@ -345,11 +389,6 @@ int GetBotFromClient(int client)
 	return -1;
 }
 
-bool InBreather(int bot)
-{
-	return inBreather[bot];
-}
-
 bool PlaybackPaused(int bot)
 {
 	return botPlaybackPaused[bot];
@@ -399,7 +438,7 @@ void TrySkipToTime(int client, int seconds)
 		return;
 	}
 	
-	int bot = GetBotFromClient(GetObserverTarget(client));
+	int bot = GetWatchedBot(client);
 	if (bot == -1)
 	{
 		GOKZ_PrintToChat(client, true, "%t", "Replay Controls - Not Spectating Bot");
@@ -422,6 +461,7 @@ void TrySkipToTime(int client, int seconds)
 	else
 	{
 		GOKZ_PrintToChat(client, true, "%t", "Replay Controls - Invalid Time");
+		GOKZ_PlayErrorSound(client);
 	}
 }
 	
@@ -449,7 +489,7 @@ float GetPlaybackTime(int bot)
 
 void OnClientPutInServer_Playback(int client)
 {
-	spectatedBot[client] = -1;
+	lastSpectatedBot[client] = -1;
 	if (!IsFakeClient(client) || IsClientSourceTV(client))
 	{
 		return;
@@ -472,11 +512,13 @@ void OnClientPutInServer_Playback(int client)
 			}
 			// The bot won't receive its weapons properly if we don't wait a frame
 			RequestFrame(SetBotStuff, bot);
-			if (IsValidClient(botCaller[bot]) && !botAuto[bot])
+			int caller = GetClientOfUserId(botCallerUserId[bot]);
+			if (IsValidClient(caller) && !botAuto[bot])
 			{
-				MakePlayerSpectate(botCaller[bot], botClient[bot]);
-				botCaller[bot] = 0;
+				MakePlayerSpectate(caller, bot);
+				OnBotJoined_ReplayControls(caller, bot);
 			}
+			botCallerUserId[bot] = 0;
 			break;
 		}
 	}
@@ -495,16 +537,18 @@ void OnClientDisconnect_Playback(int client)
 		botAuto[bot] = false;
 		botAbandoned[bot] = false;
 		ClearPendingBot(bot);
+		// Controls needs to see who is still watching the bot before that's cleared.
+		OnBotDisconnect_ReplayControls(bot);
 		// Stale ids would make GetBotFromClient claim a slot for a reused client index
 		botClient[bot] = 0;
 		for (int spec = 1; spec <= MaxClients; spec++)
 		{
-			if (spectatedBot[spec] == bot)
+			if (lastSpectatedBot[spec] == bot)
 			{
-				spectatedBot[spec] = -1;
+				lastSpectatedBot[spec] = -1;
 			}
 		}
-		botCaller[bot] = 0;
+		botCallerUserId[bot] = 0;
 		if (playbackTickData[bot] != null)
 		{
 			playbackTickData[bot].Clear(); // Clear it all out
@@ -513,11 +557,12 @@ void OnClientDisconnect_Playback(int client)
 	}
 }
 
-void OnPlayerRunCmd_Playback(int client, int &buttons, float vel[3], float angles[3])
+// Returns whether playback holds the bot in place, so its command should be cancelled.
+bool OnPlayerRunCmd_Playback(int client, int &buttons, float vel[3], float angles[3])
 {
 	if (!IsFakeClient(client))
 	{
-		return;
+		return false;
 	}
 	
 	for (int bot; bot < RP_MAX_BOTS; bot++)
@@ -530,11 +575,12 @@ void OnPlayerRunCmd_Playback(int client, int &buttons, float vel[3], float angle
 
 		switch (botReplayVersion[bot])
 		{
-			case 1: PlaybackVersion1(client, bot, buttons);
-			case 2: PlaybackVersion2(client, bot, buttons, vel, angles);
+			case 1: return PlaybackVersion1(client, bot, buttons);
+			case 2: return PlaybackVersion2(client, bot, buttons, vel, angles);
 		}
 		break;
 	}
+	return false;
 }
 
 void OnPlayerRunCmdPost_Playback(int client)
@@ -544,11 +590,11 @@ void OnPlayerRunCmdPost_Playback(int client)
 		if (GetObserverMode(client) != ObsMode_Roaming)
 		{
 			int watchedBot = GetBotFromClient(GetObserverTarget(client));
-			if (watchedBot != -1 && watchedBot != spectatedBot[client] && botInGame[watchedBot] && botOtherMapVersion[watchedBot])
+			if (watchedBot != -1 && watchedBot != lastSpectatedBot[client] && botInGame[watchedBot] && botOtherMapVersion[watchedBot])
 			{
 				GOKZ_PrintToChat(client, true, "%t", "Other Map Version Warning");
 			}
-			spectatedBot[client] = watchedBot;
+			lastSpectatedBot[client] = watchedBot;
 		}
 		return;
 	}
@@ -562,10 +608,83 @@ void OnPlayerRunCmdPost_Playback(int client)
 		}
 		if (botReplayVersion[bot] == 2)
 		{
-			PlaybackVersion2Post(client, bot);
+			PlaybackVersion2Post(bot);
 		}
 		break;
 	}
+}
+
+// FinishMove runs after the move and before touches and PostThink, so everything reading the bot afterward sees the recording.
+void OnFinishMove_Playback(int client)
+{
+	int bot = GetBotFromClient(client);
+	if (bot == -1 || !botDataLoaded[bot] || botReplayVersion[bot] != 2 || botPlaybackPaused[bot]
+		|| playbackTick[bot] == 0 || playbackTick[bot] == playbackTickData[bot].Length - 1)
+	{
+		return;
+	}
+
+	ReplayTickData tickData;
+	playbackTickData[bot].GetArray(playbackTick[bot], tickData);
+
+	SetEntPropVector(client, Prop_Data, "m_vecVelocity", tickData.velocity);
+	SetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", tickData.velocity);
+	SetEntPropVector(client, Prop_Data, "m_vecAbsOrigin", tickData.origin);
+	SetEntPropVector(client, Prop_Data, "m_vecOrigin", tickData.origin);
+
+	// v_angle is what plugins read as a player's eye angles.
+	SetEntPropVector(client, Prop_Data, "v_angle", tickData.angles);
+	SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[0]", tickData.angles[0]);
+	SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[1]", tickData.angles[1]);
+
+	// The movetype playback sets before the move, so the bot keeps it between ticks.
+	MoveType moveType = view_as<MoveType>(tickData.flags & RP_MOVETYPE_MASK);
+	if (moveType != MOVETYPE_WALK && moveType != MOVETYPE_LADDER)
+	{
+		moveType = MOVETYPE_NOCLIP;
+	}
+	Movement_SetMovetype(client, moveType);
+
+	// The engine reads the ground entity and MovementAPI reads the flag, so both have to match the recording.
+	int flags = GetEntityFlags(client);
+	if (tickData.flags & RP_FL_ONGROUND)
+	{
+		flags |= FL_ONGROUND;
+		if (GetEntPropEnt(client, Prop_Send, "m_hGroundEntity") == -1)
+		{
+			if (botJustTeleported[bot])
+			{
+				SetEntPropFloat(client, Prop_Send, "m_flFallVelocity", 0.0);
+			}
+			float endPosition[3], mins[3], maxs[3];
+			GetEntPropVector(client, Prop_Send, "m_vecMaxs", maxs);
+			GetEntPropVector(client, Prop_Send, "m_vecMins", mins);
+			endPosition = tickData.origin;
+			endPosition[2] -= 2.0;
+			TR_TraceHullFilter(tickData.origin, endPosition, mins, maxs, MASK_PLAYERSOLID, TraceEntityFilterPlayers);
+			if (TR_DidHit())
+			{
+				SetEntPropEnt(client, Prop_Data, "m_hGroundEntity", TR_GetEntityIndex());
+			}
+		}
+	}
+	else
+	{
+		flags &= ~FL_ONGROUND;
+		SetEntPropEnt(client, Prop_Data, "m_hGroundEntity", -1);
+	}
+	if (tickData.flags & RP_UNDER_WATER)
+	{
+		flags |= FL_INWATER;
+	}
+	if (tickData.flags & RP_FL_DUCKING)
+	{
+		flags |= FL_DUCKING;
+		SetEntPropFloat(client, Prop_Send, "m_flDuckAmount", 1.0);
+		SetEntProp(client, Prop_Send, "m_bDucking", false);
+		SetEntProp(client, Prop_Send, "m_bDucked", true);
+	}
+	SetEntityFlags(client, flags);
 }
 
 void GOKZ_OnOptionsLoaded_Playback(int client)
@@ -586,7 +705,7 @@ void GOKZ_OnOptionsLoaded_Playback(int client)
 static void DiscardAbandonedBot(int bot)
 {
 	botAbandoned[bot] = false;
-	botCaller[bot] = 0;
+	botCallerUserId[bot] = 0;
 	if (playbackTickData[bot] != null)
 	{
 		playbackTickData[bot].Clear();
@@ -750,6 +869,8 @@ static bool LoadFormatVersion1Replay(File file, int bot)
 	}
 	
 	playbackTick[bot] = 0;
+	inBreather[bot] = false;
+	botPlaybackPaused[bot] = false;
 	botDataLoaded[bot] = true;
 	
 	delete file;
@@ -966,6 +1087,8 @@ static bool LoadFormatVersion2Replay(File file, int client, int bot)
 	}
 	
 	playbackTick[bot] = 0;
+	inBreather[bot] = false;
+	botPlaybackPaused[bot] = false;
 	botDataLoaded[bot] = true;
 	
 	delete file;
@@ -973,7 +1096,7 @@ static bool LoadFormatVersion2Replay(File file, int client, int bot)
 	return true;
 }
 
-static void PlaybackVersion1(int client, int bot, int &buttons)
+static bool PlaybackVersion1(int client, int bot, int &buttons)
 {		
 	int size = playbackTickData[bot].Length;
 	float repOrigin[3], repAngles[3];
@@ -988,11 +1111,11 @@ static void PlaybackVersion1(int client, int bot, int &buttons)
 		repOrigin[2] = playbackTickData[bot].Get(playbackTick[bot], 2);
 		repAngles[0] = playbackTickData[bot].Get(playbackTick[bot], 3);
 		repAngles[1] = playbackTickData[bot].Get(playbackTick[bot], 4);
-		TeleportEntity(client, repOrigin, repAngles, view_as<float>( { 0.0, 0.0, 0.0 } ));
 		
 		if (!inBreather[bot])
 		{
 			// Start the breather period
+			TeleportEntity(client, repOrigin, repAngles, view_as<float>( { 0.0, 0.0, 0.0 } ));
 			inBreather[bot] = true;
 			breatherStartTime[bot] = GetEngineTime();
 			if (playbackTick[bot] == (size - 1)) 
@@ -1004,7 +1127,7 @@ static void PlaybackVersion1(int client, int bot, int &buttons)
 		{
 			if (botAuto[bot] && botPlaybackPaused[bot])
 			{
-				return;
+				return true;
 			}
 
 			// End the breather period
@@ -1031,30 +1154,21 @@ static void PlaybackVersion1(int client, int bot, int &buttons)
 				{
 					playbackTickData[bot].Clear(); // Clear it all out
 					botDataLoaded[bot] = false;
-					CancelReplayControlsForBot(bot);
 					ServerCommand("bot_kick %s", botName[bot]);
 				}
 			}
+			return false;
 		}
+		return true;
 	}
 	else
 	{
-		// Check whether somebody is actually spectating the bot
-		int spec;
-		for (spec = 1; spec < MAXPLAYERS + 1; spec++)
-		{
-			if (IsValidClient(spec) && GetObserverTarget(spec) == botClient[bot])
-			{
-				break;
-			}
-		}
-		if (spec == MAXPLAYERS + 1 && !botAuto[bot] && !IsReplayBotControlled(bot, botClient[bot]))
+		if (!botAuto[bot] && !IsReplayBotWatched(bot))
 		{
 			playbackTickData[bot].Clear();
 			botDataLoaded[bot] = false;
-			CancelReplayControlsForBot(bot);
 			ServerCommand("bot_kick %s", botName[bot]);
-			return;
+			return false;
 		}
 		
 		// Load in the next tick
@@ -1069,8 +1183,7 @@ static void PlaybackVersion1(int client, int bot, int &buttons)
 		// Check if the replay is paused
 		if (botPlaybackPaused[bot])
 		{
-			TeleportEntity(client, repOrigin, repAngles, view_as<float>( { 0.0, 0.0, 0.0 } ));
-			return;
+			return true;
 		}
 		
 		// Set velocity to travel from current origin to recorded origin
@@ -1165,8 +1278,9 @@ static void PlaybackVersion1(int client, int bot, int &buttons)
 
 		playbackTick[bot]++;
 	}
+	return false;
 }
-void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float angles[3])
+bool PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float angles[3])
 {
 	int size = playbackTickData[bot].Length;
 	ReplayTickData prevTickData;
@@ -1178,11 +1292,11 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 		// Move the bot and pause them at that tick
 		playbackTickData[bot].GetArray(playbackTick[bot], currentTickData);
 		playbackTickData[bot].GetArray(IntMax(playbackTick[bot] - 1, 0), prevTickData);
-		TeleportEntity(client, currentTickData.origin, currentTickData.angles, view_as<float>( { 0.0, 0.0, 0.0 } ));
 		
 		if (!inBreather[bot])
 		{
 			// Start the breather period
+			TeleportEntity(client, currentTickData.origin, currentTickData.angles, view_as<float>( { 0.0, 0.0, 0.0 } ));
 			inBreather[bot] = true;
 			breatherStartTime[bot] = GetEngineTime();
 		}
@@ -1190,7 +1304,7 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 		{
 			if (botAuto[bot] && botPlaybackPaused[bot])
 			{
-				return;
+				return true;
 			}
 
 			// End the breather period
@@ -1214,30 +1328,21 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 				{
 					playbackTickData[bot].Clear(); // Clear it all out
 					botDataLoaded[bot] = false;
-					CancelReplayControlsForBot(bot);
 					ServerCommand("bot_kick %s", botName[bot]);
 				}
 			}
+			return false;
 		}
+		return true;
 	}
 	else
 	{
-		// Check whether somebody is actually spectating the bot
-		int spec;
-		for (spec = 1; spec < MAXPLAYERS + 1; spec++)
-		{
-			if (IsValidClient(spec) && GetObserverTarget(spec) == botClient[bot])
-			{
-				break;
-			}
-		}
-		if (spec == MAXPLAYERS + 1 && !botAuto[bot] && !IsReplayBotControlled(bot, botClient[bot]))
+		if (!botAuto[bot] && !IsReplayBotWatched(bot))
 		{
 			playbackTickData[bot].Clear();
 			botDataLoaded[bot] = false;
-			CancelReplayControlsForBot(bot);
 			ServerCommand("bot_kick %s", botName[bot]);
-			return;
+			return false;
 		}
 		
 		// Load in the next tick
@@ -1247,8 +1352,7 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 		// Check if the replay is paused
 		if (botPlaybackPaused[bot])
 		{
-			TeleportEntity(client, currentTickData.origin, currentTickData.angles, view_as<float>( { 0.0, 0.0, 0.0 } ));
-			return;
+			return true;
 		}
 
 		// Play timer start/end sound, if necessary. Reset teleports
@@ -1262,16 +1366,18 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 			GOKZ_EmitSoundToClientSpectators(client, gC_ModeEndSounds[GOKZ_GetCoreOption(client, Option_Mode)], _, "Timer End");
 		}
 		// We use the previous position/velocity data to recreate sounds accurately.
-		// This might not be necessary as we already did do this in OnPlayerRunCmdPost of last tick,
+		// This might not be necessary as we already did do this after the move of last tick,
 		// but we do it again just in case the values don't match up somehow (eg. collision with moving objects?)
-		TeleportEntity(client, NULL_VECTOR, prevTickData.angles, prevTickData.velocity);
-		// TeleportEntity does not set the absolute origin and velocity so we need to do it
-		// to prevent inaccurate eye position interpolation.
 		SetEntPropVector(client, Prop_Data, "m_vecVelocity", prevTickData.velocity);
 		SetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", prevTickData.velocity);
 		
 		SetEntPropVector(client, Prop_Data, "m_vecAbsOrigin", prevTickData.origin);
 		SetEntPropVector(client, Prop_Data, "m_vecOrigin", prevTickData.origin);
+
+		// Teleports lock a bot's eye angles, so the move doesn't take them from the command.
+		SetEntPropVector(client, Prop_Data, "v_angle", prevTickData.angles);
+		// Leave pushes out of the move, which starts from the recorded velocity.
+		SetEntPropVector(client, Prop_Data, "m_vecBaseVelocity", view_as<float>( { 0.0, 0.0, 0.0 } ));
 
 
 		// Set buttons and potential inputs.
@@ -1292,27 +1398,21 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 		{
 			newButtons |= IN_DUCK;
 		}
-		// Few assumptions here because the replay doesn't track them: Player doesn't use +klook or +strafe.
-		// If the assumptions are wrong we will just end up with wrong sound prediction, no big deal.
 		if (currentTickData.flags & RP_IN_FORWARD)
 		{
 			newButtons |= IN_FORWARD;
-			vel[0] += RP_PLAYER_ACCELSPEED;
 		}
 		if (currentTickData.flags & RP_IN_BACK)
 		{
 			newButtons |= IN_BACK;
-			vel[0] -= RP_PLAYER_ACCELSPEED;
 		}
 		if (currentTickData.flags & RP_IN_MOVELEFT)
 		{
 			newButtons |= IN_MOVELEFT;
-			vel[1] -= RP_PLAYER_ACCELSPEED;
 		}
 		if (currentTickData.flags & RP_IN_MOVERIGHT)
 		{
 			newButtons |= IN_MOVERIGHT;
-			vel[1] += RP_PLAYER_ACCELSPEED;
 		}
 		if (currentTickData.flags & RP_IN_LEFT)
 		{
@@ -1334,6 +1434,7 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 		botButtons[bot] = buttons;
 		// The angles might be wrong if the player teleports, but this should only affect sound prediction.
 		angles = currentTickData.angles;
+		vel = currentTickData.vel;
 
 		// Set the bot's MoveType
 		MoveType replayMoveType = view_as<MoveType>(prevTickData.flags & RP_MOVETYPE_MASK);
@@ -1344,8 +1445,21 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 		}
 		else if (replayMoveType == MOVETYPE_LADDER)
 		{
-			botPaused[bot] = false;
 			Movement_SetMovetype(client, MOVETYPE_LADDER);
+			SetBotLadderNormal(client, prevTickData.origin);
+
+			// The engine's grab ignores jumps for 0.2 s, but never runs for a bot already put on the ladder.
+			// The recorded grab was one tick ago, and the move's curtime is the bot's tick base.
+			if (playbackTick[bot] >= 2)
+			{
+				ReplayTickData beforePrevTickData;
+				playbackTickData[bot].GetArray(playbackTick[bot] - 2, beforePrevTickData);
+				if ((beforePrevTickData.flags & RP_MOVETYPE_MASK) != view_as<int>(MOVETYPE_LADDER))
+				{
+					float curtime = float(GetEntProp(client, Prop_Send, "m_nTickBase")) * GetTickInterval();
+					SetEntPropFloat(client, Prop_Data, "m_ignoreLadderJumpTime", curtime + 0.2 - GetTickInterval());
+				}
+			}
 		}
 		else
 		{
@@ -1423,9 +1537,53 @@ void PlaybackVersion2(int client, int bot, int &buttons, float vel[3], float ang
 		}
 		#endif
 	}
+	return false;
 }
 
-void PlaybackVersion2Post(int client, int bot)
+// The engine drops a LADDER player to WALK when a probe along minus their ladder normal misses,
+// and nothing sets the normal for a bot that is put on a ladder instead of grabbing it.
+static void SetBotLadderNormal(int client, const float origin[3])
+{
+	float mins[3], maxs[3], normal[3], end[3];
+	GetEntPropVector(client, Prop_Send, "m_vecMins", mins);
+	GetEntPropVector(client, Prop_Send, "m_vecMaxs", maxs);
+	GetEntPropVector(client, Prop_Send, "m_vecLadderNormal", normal);
+
+	if (GetVectorLength(normal) > 0.5)
+	{
+		for (int i = 0; i < 3; i++)
+		{
+			end[i] = origin[i] - normal[i] * 2.0;
+		}
+		TR_TraceHullFilter(origin, end, mins, maxs, CONTENTS_LADDER, TraceEntityFilterPlayers);
+		if (TR_DidHit())
+		{
+			return;
+		}
+	}
+
+	float nearestFraction = 2.0;
+	float nearestNormal[3];
+	end[2] = origin[2];
+	for (int i = 0; i < 8; i++)
+	{
+		float yaw = DegToRad(45.0 * i);
+		end[0] = origin[0] + Cosine(yaw) * 8.0;
+		end[1] = origin[1] + Sine(yaw) * 8.0;
+		TR_TraceHullFilter(origin, end, mins, maxs, CONTENTS_LADDER, TraceEntityFilterPlayers);
+		if (TR_DidHit() && TR_GetFraction() < nearestFraction)
+		{
+			nearestFraction = TR_GetFraction();
+			TR_GetPlaneNormal(INVALID_HANDLE, nearestNormal);
+		}
+	}
+	if (nearestFraction <= 1.0)
+	{
+		SetEntPropVector(client, Prop_Send, "m_vecLadderNormal", nearestNormal);
+	}
+}
+
+void PlaybackVersion2Post(int bot)
 {
 	if (botPlaybackPaused[bot])
 	{
@@ -1435,69 +1593,20 @@ void PlaybackVersion2Post(int client, int bot)
 	if (playbackTick[bot] != 0 && playbackTick[bot] != (size - 1))
 	{
 		ReplayTickData currentTickData;
-		ReplayTickData prevTickData;
 		playbackTickData[bot].GetArray(playbackTick[bot], currentTickData);
-		playbackTickData[bot].GetArray(IntMax(playbackTick[bot] - 1, 0), prevTickData);
-
-		// TeleportEntity does not set the absolute origin and velocity so we need to do it
-		// to prevent inaccurate eye position interpolation.
-		SetEntPropVector(client, Prop_Data, "m_vecVelocity", currentTickData.velocity);
-		SetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", currentTickData.velocity);
-		
-		SetEntPropVector(client, Prop_Data, "m_vecAbsOrigin", currentTickData.origin);
-		SetEntPropVector(client, Prop_Data, "m_vecOrigin", currentTickData.origin);
-
-		SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[0]", currentTickData.angles[0]);
-		SetEntPropFloat(client, Prop_Send, "m_angEyeAngles[1]", currentTickData.angles[1]);
 
 		MoveType replayMoveType = view_as<MoveType>(currentTickData.flags & RP_MOVETYPE_MASK);
 		botMoveType[bot] = replayMoveType;
-		int entityFlags = GetEntityFlags(client);
-		if (replayMoveType == MOVETYPE_WALK)
+		if (replayMoveType == MOVETYPE_WALK && !(currentTickData.flags & RP_FL_ONGROUND))
 		{
-			if (currentTickData.flags & RP_FL_ONGROUND)
-			{
-				SetEntityFlags(client, entityFlags | FL_ONGROUND);
-				botPaused[bot] = false;
-				// The bot is on the ground, so there must be a ground entity attributed to the bot.
-				int groundEnt = GetEntPropEnt(client, Prop_Send, "m_hGroundEntity");
-				if (groundEnt == -1 && botJustTeleported[bot])
-				{
-					SetEntPropFloat(client, Prop_Send, "m_flFallVelocity", 0.0);
-					float endPosition[3], mins[3], maxs[3];
-					GetEntPropVector(client, Prop_Send, "m_vecMaxs", maxs);
-					GetEntPropVector(client, Prop_Send, "m_vecMins", mins);
-					endPosition = currentTickData.origin;
-					endPosition[2] -= 2.0;
-					TR_TraceHullFilter(currentTickData.origin, endPosition, mins, maxs, MASK_PLAYERSOLID, TraceEntityFilterPlayers);
-
-					// This should always hit.
-					if (TR_DidHit())
-					{
-						groundEnt = TR_GetEntityIndex();
-						SetEntPropEnt(client, Prop_Data, "m_hGroundEntity", groundEnt);
-					}
-				}
-			}
-			else
-			{
-				botJustTeleported[bot] = false;
-			}
-		}
-		
-		if (currentTickData.flags & RP_UNDER_WATER)
-		{
-			SetEntityFlags(client, entityFlags | FL_INWATER);
-		}
-		if (currentTickData.flags & RP_FL_DUCKING)
-		{
-			SetEntPropFloat(client, Prop_Send, "m_flDuckAmount", 1.0);
-			SetEntProp(client, Prop_Send, "m_bDucking", false);
-			SetEntProp(client, Prop_Send, "m_bDucked", true);
-			SetEntityFlags(client, FL_DUCKING);
+			botJustTeleported[bot] = false;
 		}
 
 		botSpeed[bot] = GetVectorHorizontalLength(currentTickData.velocity);
+		if (currentTickData.flags & RP_TELEPORT_TICK)
+		{
+			Call_OnBotTeleported(botClient[bot]);
+		}
 		playbackTick[bot]++;
 	}
 }
@@ -1775,15 +1884,15 @@ static bool IsCurrentWeaponSecondary(int client)
 static void MakePlayerSpectate(int client, int bot)
 {
 	GOKZ_JoinTeam(client, CS_TEAM_SPECTATOR);
+	SpectateBot(client, bot);
+}
+
+void SpectateBot(int client, int bot)
+{
 	SetEntProp(client, Prop_Send, "m_iObserverMode", 4);
-	SetEntPropEnt(client, Prop_Send, "m_hObserverTarget", bot);
-		
-	int clientUserID = GetClientUserId(client);
-	DataPack data = new DataPack();
-	data.WriteCell(clientUserID);
-	data.WriteCell(GetClientUserId(bot));
-	CreateTimer(0.1, Timer_UpdateBotName, GetClientUserId(bot));
-	EnableReplayControls(client);
+	SetEntPropEnt(client, Prop_Send, "m_hObserverTarget", botClient[bot]);
+	
+	CreateTimer(0.1, Timer_UpdateBotName, GetClientUserId(botClient[bot]));
 }
 
 public Action Timer_UpdateBotName(Handle timer, int botUID)
